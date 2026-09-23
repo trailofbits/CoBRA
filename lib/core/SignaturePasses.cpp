@@ -222,10 +222,11 @@ namespace cobra {
 
             const auto &sub_ctx = std::get< SignatureStatePayload >(item.payload).ctx;
             auto num_vars       = static_cast< uint32_t >(sub_ctx.real_vars.size());
-            return HasVerifiedCandidate(
-                ctx.competition_groups, *item.group_id,
-                VerifiedCandidateDecompositionCostBound(num_vars)
-            );
+            auto cost_bound     = VerifiedCandidateDecompositionCostBound(num_vars);
+            if (ctx.opts.max_weighted_size.has_value()) {
+                cost_bound = std::min(cost_bound, *ctx.opts.max_weighted_size);
+            }
+            return HasVerifiedCandidate(ctx.competition_groups, *item.group_id, cost_bound);
         }
 
         template< typename JoinT >

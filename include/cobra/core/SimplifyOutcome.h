@@ -30,6 +30,7 @@ namespace cobra {
         uint32_t max_depth_reached   = 0;
         uint32_t candidates_verified = 0;
         uint32_t queue_high_water    = 0;
+        bool time_limit_reached      = false;
     };
 
     struct SimplifyOutcome

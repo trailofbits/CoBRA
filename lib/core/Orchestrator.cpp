@@ -18,6 +18,7 @@
 #include "cobra/core/Trace.h"
 
 #include <algorithm>
+#include <chrono>
 #include <unordered_map>
 
 namespace cobra {
@@ -640,6 +641,14 @@ namespace cobra {
             auto fast_candidate = TryReducedPolynomialFastPath(sig_seed, ctx);
             if (!fast_candidate.has_value()) { return std::nullopt; }
 
+            if (ctx.opts.max_weighted_size.has_value()) {
+                auto final_expr =
+                    CleanupFinalExpr(CloneExpr(*fast_candidate->expr), ctx.bitwidth);
+                if (ComputeCost(*final_expr).cost.weighted_size > *ctx.opts.max_weighted_size) {
+                    return std::nullopt;
+                }
+            }
+
             if (fast_candidate->needs_original_space_verification) {
                 if (!ctx.evaluator) { return std::nullopt; }
 
@@ -904,6 +913,7 @@ namespace cobra {
                 .max_depth_reached   = telemetry.max_depth_reached,
                 .candidates_verified = telemetry.candidates_verified,
                 .queue_high_water    = telemetry.queue_high_water,
+                .time_limit_reached  = telemetry.time_limit_reached,
             };
 
             return outcome;
@@ -925,9 +935,37 @@ namespace cobra {
     // the 16-var default opts.max_vars policy.
     inline constexpr uint32_t kMaxInputVars = 24;
 
-    Result< SimplifyOutcome > Simplify(
+    namespace {
+
+        using SolverClock    = std::chrono::steady_clock;
+        using SolverDeadline = std::optional< SolverClock::time_point >;
+
+        bool DeadlineReached(const SolverDeadline &deadline) {
+            return deadline.has_value() && SolverClock::now() >= *deadline;
+        }
+
+        bool WithinCostBudget(const Expr &expr, const Options &opts, uint32_t bitwidth) {
+            if (!opts.max_weighted_size.has_value()) { return true; }
+            auto final_expr = CleanupFinalExpr(CloneExpr(expr), bitwidth);
+            return ComputeCost(*final_expr).cost.weighted_size <= *opts.max_weighted_size;
+        }
+
+        SimplifyOutcome DeadlineUnsupported(const Expr *input_expr) {
+            SimplifyOutcome timed_out;
+            timed_out.kind        = SimplifyOutcome::Kind::kUnchangedUnsupported;
+            timed_out.expr        = input_expr ? CloneExpr(*input_expr) : nullptr;
+            timed_out.diag.reason = "Time limit reached before search";
+            timed_out.diag.reason_code =
+                ReasonCode{ ReasonCategory::kResourceLimit, ReasonDomain::kOrchestrator, 0 };
+            timed_out.telemetry.time_limit_reached = true;
+            return timed_out;
+        }
+
+    } // namespace
+
+    static Result< SimplifyOutcome > SimplifyImpl(
         const std::vector< uint64_t > &sig, const std::vector< std::string > &vars,
-        const Expr *input_expr, const Options &opts
+        const Expr *input_expr, const Options &opts, const SolverDeadline &deadline
     ) {
         COBRA_ZONE_N("Simplify");
         COBRA_ZONE_VALUE(static_cast< int64_t >(vars.size()));
@@ -960,6 +998,14 @@ namespace cobra {
             );
         }
 
+        if (opts.max_weighted_size == 0) {
+            return Err< SimplifyOutcome >(
+                CobraError::kInvalidArgument, "max_weighted_size must be at least 1"
+            );
+        }
+
+        if (DeadlineReached(deadline)) { return Ok(DeadlineUnsupported(input_expr)); }
+
         // Dynamic masking: if the root is (2^m - 1) & g and g contains
         // no right shifts, try solving g under bitwidth=m. Modular
         // arithmetic for {+, -, *, &, |, ^, ~} is homomorphic, so
@@ -982,7 +1028,7 @@ namespace cobra {
                 // bitwidth.  Evaluator{} evaluates to false via
                 // explicit operator bool().
                 inner_opts.evaluator = Evaluator{};
-                auto result          = Simplify(inner_sig, vars, inner.get(), inner_opts);
+                auto result = SimplifyImpl(inner_sig, vars, inner.get(), inner_opts, deadline);
                 if (result.has_value() && result->kind == SimplifyOutcome::Kind::kSimplified) {
                     auto wrapped = Expr::BitwiseAnd(
                         std::move(result->expr), Expr::Constant(Bitmask(eff_bw))
@@ -991,7 +1037,7 @@ namespace cobra {
                     auto check = internal::VerifyInOriginalSpace(
                         eval, vars, result->real_vars, *wrapped, opts.bitwidth
                     );
-                    if (check.passed) {
+                    if (check.passed && WithinCostBudget(*wrapped, opts, opts.bitwidth)) {
                         result->expr       = std::move(wrapped);
                         result->sig_vector = EvaluateBooleanSignature(
                             *result->expr, static_cast< uint32_t >(result->real_vars.size()),
@@ -1004,6 +1050,8 @@ namespace cobra {
                 // Mask reduction failed — fall through to full-width solve.
             }
         }
+
+        if (DeadlineReached(deadline)) { return Ok(DeadlineUnsupported(input_expr)); }
 
         Options effective_opts = opts;
         if (input_expr != nullptr && !opts.evaluator) {
@@ -1062,6 +1110,8 @@ namespace cobra {
         uint32_t expansions    = 0;
         uint32_t verifications = 0;
         std::optional< UnsupportedCandidate > best_unsupported;
+        std::optional< OrchestratorResult > best_budget_candidate;
+        std::optional< ExprCost > best_budget_cost;
         // Strongest structural-transform terminal observed across
         // all lineages. Survives best_unsupported replacements.
         std::optional< TransformTerminalSignal > strongest_transform_terminal;
@@ -1078,10 +1128,23 @@ namespace cobra {
 
         // Main loop
         while (!worklist.Empty() && expansions < policy.max_expansions) {
-            auto item = worklist.Pop();
-            ++expansions;
-            telemetry.total_expansions  = expansions;
-            telemetry.max_depth_reached = std::max(telemetry.max_depth_reached, item.depth);
+            auto item            = worklist.Pop();
+            const bool time_over = DeadlineReached(deadline);
+            if (time_over) {
+                telemetry.time_limit_reached = true;
+                // Drain candidates completed by a pass that crossed the
+                // deadline, without starting any more solver passes.
+                const auto *ready            = std::get_if< CandidatePayload >(&item.payload);
+                if (ready == nullptr || ready->needs_original_space_verification
+                    || item.group_id.has_value())
+                {
+                    continue;
+                }
+            } else {
+                ++expansions;
+                telemetry.total_expansions  = expansions;
+                telemetry.max_depth_reached = std::max(telemetry.max_depth_reached, item.depth);
+            }
 
             // Track best unsupported
             bool current_was_best_snapshot = false;
@@ -1155,6 +1218,51 @@ namespace cobra {
                         continue;
                     }
 
+                    ExprCost final_cost;
+                    if (opts.max_weighted_size.has_value() || opts.time_limit_ms.has_value()) {
+                        auto final_expr =
+                            CleanupFinalExpr(CloneExpr(*normalized_expr), context.bitwidth);
+                        final_cost = ComputeCost(*final_expr).cost;
+                    }
+                    if (opts.max_weighted_size.has_value()
+                        && final_cost.weighted_size > *opts.max_weighted_size)
+                    {
+                        continue;
+                    }
+
+                    if (opts.time_limit_ms.has_value()) {
+                        const bool verified =
+                            item.metadata.verification == VerificationState::kVerified;
+                        const bool best_verified = best_budget_candidate.has_value()
+                            && best_budget_candidate->outcome.Verification()
+                                == VerificationState::kVerified;
+                        if (!best_budget_candidate || (verified && !best_verified)
+                            || (verified == best_verified
+                                && IsBetter(final_cost, *best_budget_cost)))
+                        {
+                            best_budget_cost = final_cost;
+                            best_budget_candidate.emplace(
+                                OrchestratorResult{
+                                    .outcome = PassOutcome::Success(
+                                        std::move(normalized_expr), cand->real_vars,
+                                        item.metadata.verification
+                                    ),
+                                    .metadata     = std::move(item.metadata),
+                                    .run_metadata = context.run_metadata,
+                                }
+                            );
+                        }
+                        // A complexity target is an early stopping condition;
+                        // a time-only budget keeps looking for a better answer.
+                        if (!opts.max_weighted_size.has_value()) { continue; }
+                        telemetry.queue_high_water =
+                            static_cast< uint32_t >(worklist.HighWaterMark());
+                        return Ok(ToSimplifyOutcome(
+                            std::move(*best_budget_candidate), input_expr, telemetry,
+                            context.bitwidth, input_cost
+                        ));
+                    }
+
                     telemetry.queue_high_water =
                         static_cast< uint32_t >(worklist.HighWaterMark());
                     return Ok(ToSimplifyOutcome(
@@ -1170,6 +1278,8 @@ namespace cobra {
                     ));
                 }
             }
+
+            if (time_over) { continue; }
 
             // Select one pass
             auto pass_id = SelectNextPass(item, policy, verifications, cache);
@@ -1321,9 +1431,33 @@ namespace cobra {
             }
         }
 
+        if (DeadlineReached(deadline)) { telemetry.time_limit_reached = true; }
+
+        if (best_budget_candidate.has_value()) {
+            telemetry.queue_high_water = static_cast< uint32_t >(worklist.HighWaterMark());
+            return Ok(ToSimplifyOutcome(
+                std::move(*best_budget_candidate), input_expr, telemetry, context.bitwidth,
+                input_cost
+            ));
+        }
+
         // Exhaustion: build the final unsupported result
         ReasonDetail exhaustion_reason;
-        if (best_unsupported && !best_unsupported->metadata.last_failure.top.message.empty()) {
+        if (telemetry.time_limit_reached) {
+            exhaustion_reason = ReasonDetail{
+                .top = { .code    = { ReasonCategory::kResourceLimit,
+                                      ReasonDomain::kOrchestrator },
+                        .message = "Time limit reached before finding an eligible candidate" },
+            };
+        } else if (opts.max_weighted_size.has_value()) {
+            exhaustion_reason = ReasonDetail{
+                .top = { .code = { ReasonCategory::kCostRejected, ReasonDomain::kOrchestrator },
+                        .message = "No candidate within max_weighted_size" },
+            };
+        } else if (
+            best_unsupported && !best_unsupported->metadata.last_failure.top.message.empty()
+        )
+        {
             exhaustion_reason = best_unsupported->metadata.last_failure;
         } else {
             exhaustion_reason = ReasonDetail{
@@ -1335,6 +1469,9 @@ namespace cobra {
 
         ItemMetadata final_meta =
             best_unsupported ? std::move(best_unsupported->metadata) : ItemMetadata{};
+        if (telemetry.time_limit_reached || opts.max_weighted_size.has_value()) {
+            final_meta.reason_code = exhaustion_reason.top.code;
+        }
 
         // Derive structural-transform terminal reason code from
         // lineage-local metadata instead of the old loop-global variable.
@@ -1396,7 +1533,7 @@ namespace cobra {
         // result is provably equivalent and sound to return directly. Fire only
         // when it actually cancelled something and the result is strictly
         // cheaper; the full-width check is defense in depth, not the proof.
-        if (input_expr != nullptr && context.evaluator
+        if (!telemetry.time_limit_reached && input_expr != nullptr && context.evaluator
             && ContainsType(*input_expr, Expr::Kind::kXor))
         {
             auto xor_peel = SimplifyXorChains(CloneExpr(*input_expr), context.bitwidth);
@@ -1407,7 +1544,7 @@ namespace cobra {
                 auto check          = FullWidthCheckEval(
                     *context.evaluator, num_vars, *xor_peel, context.bitwidth
                 );
-                if (check.passed) {
+                if (check.passed && WithinCostBudget(*xor_peel, opts, context.bitwidth)) {
                     // This is a genuine (exact) simplification, not the
                     // exhaustion failure final_meta was built to describe. Drop
                     // the stale failure lineage so the kSimplified result does
@@ -1437,6 +1574,17 @@ namespace cobra {
             },
             input_expr, telemetry, context.bitwidth, input_cost
         ));
+    }
+
+    Result< SimplifyOutcome > Simplify(
+        const std::vector< uint64_t > &sig, const std::vector< std::string > &vars,
+        const Expr *input_expr, const Options &opts
+    ) {
+        SolverDeadline deadline;
+        if (opts.time_limit_ms.has_value()) {
+            deadline = SolverClock::now() + std::chrono::milliseconds(*opts.time_limit_ms);
+        }
+        return SimplifyImpl(sig, vars, input_expr, opts, deadline);
     }
 
 } // namespace cobra

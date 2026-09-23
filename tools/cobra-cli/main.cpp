@@ -2,10 +2,12 @@
 #include "cobra/core/Classification.h"
 #include "cobra/core/Classifier.h"
 #include "cobra/core/Expr.h"
+#include "cobra/core/ExprCost.h"
 #include "cobra/core/ExprUtils.h"
 #include "cobra/core/SignatureChecker.h" // FullWidthCheck
 #include "cobra/core/Simplifier.h"
 #include "cobra/core/Trace.h"
+#include <charconv>
 #include <cstdint>
 #include <utility>
 #ifdef COBRA_HAS_Z3
@@ -14,10 +16,18 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace {
+
+    std::optional< uint32_t > ParseBudgetValue(const char *text) {
+        uint32_t value    = 0;
+        auto [end, error] = std::from_chars(text, text + std::strlen(text), value);
+        if (error != std::errc{} || *end != '\0') { return std::nullopt; }
+        return value;
+    }
 
     void PrintUsage() {
         std::cerr << "Usage: cobra-cli [options]\n"
@@ -25,6 +35,8 @@ namespace {
                   << "  --mba <expr>    Simplify an MBA expression\n"
                   << "  --bitwidth <n>  Bit width (default: 64)\n"
                   << "  --max-vars <n>  Max variable count (default: 16)\n"
+                  << "  --max-cost <n>  Maximum weighted output expression size\n"
+                  << "  --timeout-ms <n>  Cooperative solver deadline in milliseconds\n"
                   << "  --verify        Enable Z3 verification\n"
                   << "  --verbose       Print intermediate steps\n"
                   << "  --version       Print version\n"
@@ -82,7 +94,8 @@ namespace {
 
     int SimplifyAndPrint(
         const cobra::Expr &ast, const std::vector< std::string > &vars, uint32_t bitwidth,
-        uint32_t max_vars, bool verbose, bool verify
+        uint32_t max_vars, std::optional< uint32_t > max_cost,
+        std::optional< uint32_t > timeout_ms, bool verbose, bool verify
     ) {
         auto num_vars = static_cast< uint32_t >(vars.size());
         COBRA_TRACE("CLI", "SimplifyAndPrint: vars={} bitwidth={}", num_vars, bitwidth);
@@ -100,7 +113,9 @@ namespace {
         }
 
         cobra::Options opts{ .bitwidth = bitwidth, .max_vars = max_vars, .spot_check = true };
-        opts.evaluator = cobra::Evaluator::FromExpr(
+        opts.max_weighted_size = max_cost;
+        opts.time_limit_ms     = timeout_ms;
+        opts.evaluator         = cobra::Evaluator::FromExpr(
             ast, bitwidth, cobra::EvaluatorTraceKind::kCliOriginalAst
         );
 
@@ -111,6 +126,16 @@ namespace {
         if (!result.has_value()) {
             std::cerr << "Error: " << result.error().message << "\n";
             return 1;
+        }
+        if (verbose) {
+            std::cerr << "Search expansions: " << result->telemetry.total_expansions << "\n";
+            if (result->telemetry.time_limit_reached) {
+                std::cerr << "Solver time limit reached\n";
+            }
+            if (result->expr) {
+                std::cerr << "Output weighted size: "
+                          << cobra::ComputeCost(*result->expr).cost.weighted_size << "\n";
+            }
         }
         if (result.value().kind == cobra::SimplifyOutcome::Kind::kError) {
             std::cerr << "Error: " << result.value().diag.reason << "\n";
@@ -221,8 +246,10 @@ int main(int argc, char *argv[]) {
     std::string mba_expr;
     uint32_t bitwidth = 64;
     uint32_t max_vars = 16;
-    bool verbose      = false;
-    bool verify       = false;
+    std::optional< uint32_t > max_cost;
+    std::optional< uint32_t > timeout_ms;
+    bool verbose = false;
+    bool verify  = false;
 
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--help") == 0) {
@@ -239,6 +266,18 @@ int main(int argc, char *argv[]) {
             bitwidth = static_cast< uint32_t >(std::stoul(argv[++i]));
         } else if (std::strcmp(argv[i], "--max-vars") == 0 && i + 1 < argc) {
             max_vars = static_cast< uint32_t >(std::stoul(argv[++i]));
+        } else if (std::strcmp(argv[i], "--max-cost") == 0 && i + 1 < argc) {
+            max_cost = ParseBudgetValue(argv[++i]);
+            if (!max_cost || *max_cost == 0) {
+                std::cerr << "Error: --max-cost requires a positive 32-bit integer\n";
+                return 1;
+            }
+        } else if (std::strcmp(argv[i], "--timeout-ms") == 0 && i + 1 < argc) {
+            timeout_ms = ParseBudgetValue(argv[++i]);
+            if (!timeout_ms) {
+                std::cerr << "Error: --timeout-ms requires a nonnegative 32-bit integer\n";
+                return 1;
+            }
         } else if (std::strcmp(argv[i], "--verbose") == 0) {
             verbose = true;
         } else if (std::strcmp(argv[i], "--verify") == 0) {
@@ -295,5 +334,7 @@ int main(int argc, char *argv[]) {
         std::cerr << "\n";
     }
 
-    return SimplifyAndPrint(*folded, vars, bitwidth, max_vars, verbose, verify);
+    return SimplifyAndPrint(
+        *folded, vars, bitwidth, max_vars, max_cost, timeout_ms, verbose, verify
+    );
 }
