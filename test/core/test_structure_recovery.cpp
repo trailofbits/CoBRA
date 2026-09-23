@@ -1,5 +1,7 @@
 #include "cobra/core/Expr.h"
+#include "cobra/core/MaskedAtomReconstructor.h"
 #include "cobra/core/SemilinearNormalizer.h"
+#include "cobra/core/SignatureChecker.h"
 #include "cobra/core/StructureRecovery.h"
 #include "cobra/core/TermRefiner.h"
 #include <gtest/gtest.h>
@@ -51,6 +53,78 @@ TEST(StructureRecoveryTest, XorRecoveryGapAnalysisCase) {
     EXPECT_EQ(ir.terms.size(), 1u);
     // The XOR atom should have provenance kXor
     EXPECT_EQ(ir.atom_table[ir.terms[0].atom_id].provenance, OperatorFamily::kXor);
+}
+
+TEST(StructureRecoveryTest, XorRecoveryFromBareVariableAndMask) {
+    // 2*(x & 0x35) - x - 0x36 = x ^ ~0x35 in 8-bit arithmetic.
+    auto input = Expr::Add(
+        Expr::Add(
+            Expr::Mul(
+                Expr::Constant(2), Expr::BitwiseAnd(Expr::Variable(0), Expr::Constant(0x35))
+            ),
+            Expr::Negate(Expr::Variable(0))
+        ),
+        Expr::Constant(0xCA)
+    );
+    auto ir_r = NormalizeToSemilinear(*input, { "x" }, 8);
+    ASSERT_TRUE(ir_r.has_value());
+    auto &ir = ir_r.value();
+
+    RecoverStructure(ir);
+
+    ASSERT_EQ(ir.terms.size(), 1u);
+    EXPECT_EQ(ir.constant, 0u);
+    EXPECT_EQ(ir.terms[0].coeff, 1u);
+    EXPECT_EQ(ir.atom_table[ir.terms[0].atom_id].provenance, OperatorFamily::kXor);
+    auto result = ReconstructMaskedAtoms(ir, {});
+    ASSERT_NE(result, nullptr);
+    for (uint64_t x = 0; x < 256; ++x) {
+        EXPECT_EQ(EvalExpr(*input, { x }, 8), EvalExpr(*result, { x }, 8)) << x;
+    }
+}
+
+TEST(StructureRecoveryTest, BareMaskXorRecoveryHandlesOtherCoefficients) {
+    // The condition is a == -2*b mod 2^w; it does not depend on b == -1.
+    auto input = Expr::Add(
+        Expr::Mul(Expr::Constant(6), Expr::BitwiseAnd(Expr::Variable(0), Expr::Constant(0x35))),
+        Expr::Mul(Expr::Constant(0xFD), Expr::Variable(0))
+    );
+    auto ir_r = NormalizeToSemilinear(*input, { "x" }, 8);
+    ASSERT_TRUE(ir_r.has_value());
+    auto &ir = ir_r.value();
+
+    RecoverStructure(ir);
+
+    ASSERT_EQ(ir.terms.size(), 1u);
+    EXPECT_EQ(ir.atom_table[ir.terms[0].atom_id].provenance, OperatorFamily::kXor);
+    auto result = ReconstructMaskedAtoms(ir, {});
+    ASSERT_NE(result, nullptr);
+    for (uint64_t x = 0; x < 256; ++x) {
+        EXPECT_EQ(EvalExpr(*input, { x }, 8), EvalExpr(*result, { x }, 8)) << x;
+    }
+}
+
+TEST(StructureRecoveryTest, RecoveredXorIsNotTreatedAsBareVariable) {
+    auto input = Expr::Add(
+        Expr::Add(
+            Expr::Mul(
+                Expr::Constant(2), Expr::BitwiseAnd(Expr::Variable(0), Expr::Constant(0x35))
+            ),
+            Expr::Negate(Expr::Variable(0))
+        ),
+        Expr::Mul(Expr::Constant(3), Expr::BitwiseAnd(Expr::Variable(0), Expr::Constant(0x22)))
+    );
+    auto ir_r = NormalizeToSemilinear(*input, { "x" }, 8);
+    ASSERT_TRUE(ir_r.has_value());
+    auto &ir = ir_r.value();
+
+    RecoverStructure(ir);
+
+    auto result = ReconstructMaskedAtoms(ir, {});
+    ASSERT_NE(result, nullptr);
+    for (uint64_t x = 0; x < 256; ++x) {
+        EXPECT_EQ(EvalExpr(*input, { x }, 8), EvalExpr(*result, { x }, 8)) << x;
+    }
 }
 
 TEST(StructureRecoveryTest, MaskEliminationComplementPair) {

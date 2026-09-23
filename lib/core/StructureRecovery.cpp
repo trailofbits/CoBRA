@@ -23,6 +23,7 @@ namespace cobra {
             uint64_t mask;
             AtomId atom_id;
             bool consumed = false;
+            bool decomposable = true;
         };
 
         /// Find or create a bare-variable atom for the given variable index.
@@ -154,6 +155,49 @@ namespace cobra {
 
                     auto &a = entries[i];
                     auto &b = entries[j];
+                    if (!a.decomposable || !b.decomposable) { continue; }
+
+                    // A bare basis can hide a complementary-mask pair:
+                    //   p*(m&x) + q*x
+                    // = (p+q)*(m&x) + q*((~m)&x).
+                    // When p == -2*q, the two effective coefficients are
+                    // opposites and the result is a scaled XOR. Recover it
+                    // directly instead of increasing the IR term count.
+                    auto *masked = a.mask == kMod ? &b : &a;
+                    auto *bare   = a.mask == kMod ? &a : &b;
+                    if (bare->mask == kMod && masked->mask != kMod
+                        && ((masked->coeff + 2 * bare->coeff) & kMod) == 0)
+                    {
+                        const uint64_t mask       = masked->mask;
+                        const uint64_t complement = (~mask) & kMod;
+                        const uint64_t original_constant =
+                            (ir.constant - bare->coeff * mask) & kMod;
+                        const uint64_t complement_constant =
+                            (original_constant - bare->coeff) & kMod;
+                        const bool use_complement =
+                            (complement_constant == 0 && original_constant != 0)
+                            || ((complement_constant == 0) == (original_constant == 0)
+                                && std::popcount(complement) < std::popcount(mask));
+
+                        const uint64_t xor_mask = use_complement ? complement : mask;
+                        const uint64_t xor_coeff =
+                            use_complement ? (0 - bare->coeff) & kMod : bare->coeff;
+                        auto xor_expr =
+                            Expr::BitwiseXor(Expr::Constant(xor_mask), CloneExpr(*basis));
+                        masked->atom_id =
+                            CreateAtom(ir, std::move(xor_expr), OperatorFamily::kXor);
+                        masked->coeff        = xor_coeff;
+                        masked->mask         = kMod;
+                        masked->decomposable = false;
+                        bare->consumed       = true;
+                        ir.constant = use_complement ? complement_constant : original_constant;
+                        any_changed = true;
+                        COBRA_TRACE(
+                            "StructRecovery", "Bare-mask XOR recovery: mask={:#x} coeff={}",
+                            xor_mask, xor_coeff
+                        );
+                        break;
+                    }
 
                     // Check for complementary masks.
                     if ((a.mask | b.mask) != kMod) { continue; }
@@ -179,10 +223,11 @@ namespace cobra {
                         AtomId xor_id =
                             CreateAtom(ir, std::move(xor_expr), OperatorFamily::kXor);
 
-                        src.coeff    = dst.coeff; // = -m
-                        src.atom_id  = xor_id;
-                        src.mask     = kMod;
-                        dst.consumed = true;
+                        src.coeff        = dst.coeff; // = -m
+                        src.atom_id      = xor_id;
+                        src.mask         = kMod;
+                        src.decomposable = false;
+                        dst.consumed     = true;
 
                         ir.constant = (ir.constant + (kM * kC)) & kMod;
                         any_changed = true;
