@@ -22,7 +22,7 @@ namespace cobra {
             uint64_t coeff;
             uint64_t mask;
             AtomId atom_id;
-            bool consumed = false;
+            bool consumed     = false;
             bool decomposable = true;
         };
 
@@ -212,8 +212,7 @@ namespace cobra {
                     if (((a.coeff + b.coeff) & kMod) == 0) {
                         // std::popcount, not __builtin_popcountll: the latter
                         // is a GCC/Clang extension with no MSVC equivalent.
-                        auto &src =
-                            (std::popcount(a.mask) <= std::popcount(b.mask)) ? a : b;
+                        auto &src = (std::popcount(a.mask) <= std::popcount(b.mask)) ? a : b;
                         auto &dst = (&src == &a) ? b : a;
 
                         const uint64_t kM = src.coeff;
