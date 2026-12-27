@@ -243,4 +243,4 @@ Additional thanks to [Jack Royer](https://github.com/Garfield1002), [Matteo Fava
 
 ## License
 
-[Apache-2.0](LICENSE). Test datasets in `test/datasets/` are redistributed from third-party research projects under their original licenses (primarily GPL-3.0). See [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES) for details.
+[Apache-2.0](LICENSE). Git source archives omit the third-party benchmark data. To run the full test suite, use a Git checkout. See [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES) for the sources and open licensing questions.
