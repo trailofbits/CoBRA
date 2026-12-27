@@ -110,6 +110,8 @@ endif()
 
 # --- Install rules ---
 
+install(FILES LICENSE DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/cobra")
+
 # Public headers
 install(DIRECTORY include/cobra
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}

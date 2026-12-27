@@ -1,0 +1,2 @@
+# Full checkouts retain the optional third-party benchmark corpus.
+/test/datasets export-ignore
