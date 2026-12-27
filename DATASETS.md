@@ -1,6 +1,6 @@
 # Dataset Benchmark Report
 
-CoBRA is validated against **76,144 lines** drawn from **35 dataset files** spanning 7 independent sources. These datasets are redistributed under their original licenses, which differ from CoBRA's Apache-2.0 license. See [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES) for provenance and license details. Every expression is parsed, simplified, and spot-checked at runtime. The numbers below are enforced by automated test assertions in [`test/verify/test_dataset_benchmarks.cpp`](test/verify/test_dataset_benchmarks.cpp) and verified on every CI run. OSES Fast is currently disabled (OOM on deeply nested expressions); its numbers are from the last successful run on master.
+CoBRA is validated against **76,144 lines** drawn from **35 dataset files** spanning 7 independent sources. The library license does not cover these datasets. Some original grants remain unverified. See [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES) for provenance and license details. Every expression is parsed, simplified, and spot-checked at runtime. The numbers below are enforced by automated test assertions in [`test/verify/test_dataset_benchmarks.cpp`](test/verify/test_dataset_benchmarks.cpp) and verified on every CI run. OSES Fast is currently disabled (OOM on deeply nested expressions); its numbers are from the last successful run on master.
 
 **Overall: 75,023 / 75,126 parsed expressions simplified (99.86%).**
 
