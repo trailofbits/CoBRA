@@ -12,6 +12,47 @@
 
 using namespace cobra;
 
+TEST(SimplifierTest, SemilinearBareMaskRecoversOriginalXor) {
+    constexpr uint64_t c = 0x5CB70EBEA950B5CCULL;
+    constexpr uint64_t d = 0xA348F14156AF4A33ULL;
+    auto x               = [] { return Expr::Variable(0); };
+    auto input = Expr::Add(Expr::BitwiseNot(x()), Expr::BitwiseAnd(x(), Expr::Constant(c)));
+    input      = Expr::Add(
+        std::move(input),
+        Expr::Negate(Expr::Mul(Expr::Constant(11), Expr::BitwiseAnd(x(), Expr::Constant(d))))
+    );
+    input = Expr::Add(
+        std::move(input),
+        Expr::Negate(Expr::BitwiseAnd(Expr::BitwiseNot(x()), Expr::Constant(c)))
+    );
+    input = Expr::Add(
+        std::move(input),
+        Expr::Negate(
+            Expr::Mul(
+                Expr::Constant(11), Expr::BitwiseNot(Expr::BitwiseOr(x(), Expr::Constant(c)))
+            )
+        )
+    );
+    input = Expr::Add(std::move(input), Expr::Constant(0x4225DCEB9883031ULL));
+
+    auto sig = EvaluateBooleanSignature(*input, 1, 64);
+    Options opts{ .bitwidth = 64, .max_vars = 16, .spot_check = true };
+    opts.evaluator = Evaluator::FromExpr(*input, 64);
+    auto result    = Simplify(sig, { "x" }, input.get(), opts);
+    ASSERT_TRUE(result.has_value());
+    ASSERT_EQ(result->kind, SimplifyOutcome::Kind::kSimplified);
+    ASSERT_NE(result->expr, nullptr);
+    EXPECT_TRUE(result->verified);
+    const auto &expr = *result->expr;
+    ASSERT_EQ(expr.kind, Expr::Kind::kXor);
+    ASSERT_EQ(expr.children.size(), 2u);
+    const bool has_mask =
+        (expr.children[0]->kind == Expr::Kind::kConstant && expr.children[0]->constant_val == d)
+        || (expr.children[1]->kind == Expr::Kind::kConstant
+            && expr.children[1]->constant_val == d);
+    EXPECT_TRUE(has_mask);
+}
+
 TEST(SimplifierTest, ConstantMBA_NoEvaluator) {
     // No-AST + no-evaluator path: the constant fast-path matches the
     // boolean signature but cannot prove correctness at full width

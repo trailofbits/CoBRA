@@ -84,6 +84,8 @@ Within each basis group, the pass looks for **complement mask pairs** -- two ato
 
 **XOR recovery:** When `m*(c & x) + (-m)*(~c & x)` (coefficients are negated), rewrites to `-m*(c ^ x) + m*c`. This recovers XOR operations that were hidden by the semilinear decomposition. The pass prefers the mask with fewer set bits as the XOR constant to minimize the additive `m*c` term.
 
+A bare term can hide the same pair: `p*(c & x) + q*x` is `(p+q)*(c & x) + q*(~c & x)`. When `p = -2q` modulo the bit width, the effective coefficients are opposites, so the pass recovers a scaled XOR directly. It chooses between `c ^ x` and `~c ^ x` to eliminate an additive constant when possible.
+
 **Mask elimination:** When `a*(c & x) + b*(~c & x)` with `a != -b`, rewrites to `(a-b)*(c & x) + b*x`. This strips the mask from one term, replacing it with a bare variable reference.
 
 **Ordering constraint:** `RecoverStructure` must run before `RefineTerms`. `ReduceMask` in RefineTerms strips dead bits from masks (e.g., bit 63 when the coefficient is even in 64-bit), which would break complement-pair detection needed for XOR recovery.

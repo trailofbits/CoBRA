@@ -5,8 +5,9 @@
 namespace cobra {
 
     /// XOR recovery + mask elimination (MSiMBA Section 5.3).
-    /// Detects complementary-mask pairs in basis groups and recovers
-    /// XOR atoms or eliminates masks as appropriate.
+    /// Detects complementary-mask pairs and bare-variable plus masked
+    /// terms whose effective coefficients form a complementary pair.
+    /// Recovers XOR atoms or eliminates masks as appropriate.
     void RecoverStructure(SemilinearIR &ir);
 
     /// Coalesce terms by per-bit effective coefficient (MSiMBA Section 5.3).
