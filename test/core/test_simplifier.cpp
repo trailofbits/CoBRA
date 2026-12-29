@@ -12,6 +12,73 @@
 
 using namespace cobra;
 
+TEST(SimplifierTest, ZeroTimeBudgetStopsBeforeSearch) {
+    auto input = Expr::Add(Expr::Variable(0), Expr::Constant(1));
+    auto sig   = EvaluateBooleanSignature(*input, 1, 64);
+    Options opts{ .bitwidth = 64, .time_limit_ms = 0 };
+
+    auto result = Simplify(sig, { "x" }, input.get(), opts);
+
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(result->kind, SimplifyOutcome::Kind::kUnchangedUnsupported);
+    EXPECT_TRUE(result->telemetry.time_limit_reached);
+    EXPECT_EQ(result->telemetry.total_expansions, 0u);
+    ASSERT_TRUE(result->diag.reason_code.has_value());
+    EXPECT_EQ(result->diag.reason_code->category, ReasonCategory::kResourceLimit);
+}
+
+TEST(SimplifierTest, WeightedCostBudgetAcceptsOnlyEligibleOutput) {
+    auto input = Expr::BitwiseXor(Expr::Variable(0), Expr::Constant(0x35));
+    auto sig   = EvaluateBooleanSignature(*input, 1, 8);
+    Options opts{ .bitwidth = 8, .max_weighted_size = 2 };
+
+    auto too_small = Simplify(sig, { "x" }, input.get(), opts);
+    ASSERT_TRUE(too_small.has_value());
+    EXPECT_EQ(too_small->kind, SimplifyOutcome::Kind::kUnchangedUnsupported);
+    ASSERT_TRUE(too_small->diag.reason_code.has_value());
+    EXPECT_EQ(too_small->diag.reason_code->category, ReasonCategory::kCostRejected);
+
+    opts.max_weighted_size = 3;
+    auto eligible          = Simplify(sig, { "x" }, input.get(), opts);
+    ASSERT_TRUE(eligible.has_value());
+    ASSERT_EQ(eligible->kind, SimplifyOutcome::Kind::kSimplified);
+    EXPECT_LE(ComputeCost(*eligible->expr).cost.weighted_size, 3u);
+}
+
+TEST(SimplifierTest, TimeBudgetReturnsBestAvailableCandidate) {
+    auto input = Expr::Add(
+        Expr::Add(
+            Expr::Mul(
+                Expr::Constant(2), Expr::BitwiseAnd(Expr::Variable(0), Expr::Constant(0x35))
+            ),
+            Expr::Negate(Expr::Variable(0))
+        ),
+        Expr::Constant(0xCA)
+    );
+    auto sig = EvaluateBooleanSignature(*input, 1, 8);
+    Options opts{ .bitwidth = 8, .time_limit_ms = 5000 };
+
+    auto result = Simplify(sig, { "x" }, input.get(), opts);
+
+    ASSERT_TRUE(result.has_value());
+    ASSERT_EQ(result->kind, SimplifyOutcome::Kind::kSimplified);
+    EXPECT_TRUE(result->verified);
+    EXPECT_LE(ComputeCost(*result->expr).cost.weighted_size, 3u);
+}
+
+TEST(SimplifierTest, CombinedBudgetsReturnEligibleCandidate) {
+    auto input = Expr::BitwiseXor(Expr::Variable(0), Expr::Constant(0x35));
+    auto sig   = EvaluateBooleanSignature(*input, 1, 8);
+    Options opts{ .bitwidth = 8, .max_weighted_size = 3, .time_limit_ms = 5000 };
+
+    auto result = Simplify(sig, { "x" }, input.get(), opts);
+
+    ASSERT_TRUE(result.has_value());
+    ASSERT_EQ(result->kind, SimplifyOutcome::Kind::kSimplified);
+    EXPECT_LE(ComputeCost(*result->expr).cost.weighted_size, 3u);
+    EXPECT_FALSE(result->telemetry.time_limit_reached);
+}
+
 TEST(SimplifierTest, ConstantMBA_NoEvaluator) {
     // No-AST + no-evaluator path: the constant fast-path matches the
     // boolean signature but cannot prove correctness at full width

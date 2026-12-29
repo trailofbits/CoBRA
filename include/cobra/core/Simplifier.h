@@ -8,6 +8,7 @@
 #include "cobra/core/SimplifyOutcome.h"
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -21,6 +22,12 @@ namespace cobra {
         bool enable_bitwise_decomposition = true;
         StructuralFlag structural_flags   = static_cast< StructuralFlag >(0);
         Evaluator evaluator;
+        // Stop once a result at or below this weighted expression
+        // size is found. Omit to use the existing first-result policy.
+        std::optional< uint32_t > max_weighted_size;
+        // Cooperative wall-clock limit for solver work, in milliseconds.
+        // A pass already in progress may finish after the deadline.
+        std::optional< uint32_t > time_limit_ms;
     };
 
     Result< SimplifyOutcome > Simplify(

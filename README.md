@@ -157,6 +157,9 @@ cobra-cli --mba "(a^b)+(a&b)+(a&b)" --verify
 
 # Verbose output (show intermediate pipeline steps)
 cobra-cli --mba "(x&y)+(x|y)" --verbose
+
+# Stop once the weighted output size is at most 5, or after 500 ms
+cobra-cli --mba "(x&y)+(x|y)" --max-cost 5 --timeout-ms 500
 ```
 
 ### Options
@@ -166,8 +169,21 @@ cobra-cli --mba "(x&y)+(x|y)" --verbose
 | `--mba <expr>` | | Expression to simplify |
 | `--bitwidth <n>` | 64 | Modular arithmetic width (1-64) |
 | `--max-vars <n>` | 16 | Maximum variable count |
+| `--max-cost <n>` | unlimited | Maximum weighted size of an accepted output (minimum 1) |
+| `--timeout-ms <n>` | unlimited | Cooperative solver time limit in milliseconds |
 | `--verify` | off | Z3 equivalence check |
 | `--verbose` | off | Print pipeline internals |
+
+`--max-cost` uses `ComputeCost(...).weighted_size`: constants and variables
+cost 1, most operators add 1, and variable-by-variable multiplication adds 3.
+With both limits set, the solver stops at the first eligible result; with only
+the time limit, it retains the best result found before search ends, preferring
+verified candidates and then lower cost. A result over `--max-cost` is reported
+as unsupported. The time limit is
+checked between solver passes, so an in-progress pass can finish after the
+deadline. CLI parsing, signature generation, and optional `--verify` run outside
+the solver time limit. The C++ `Options` fields are `max_weighted_size` and
+`time_limit_ms`; `SimplifyOutcome.telemetry.time_limit_reached` reports expiry.
 
 ## Project Structure
 
